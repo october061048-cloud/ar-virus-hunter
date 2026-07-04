@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>AR Virus Hunter</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --hud-cyan: #29f0ff;
+    --hud-cyan-dim: #0d8f9c;
+    --hud-blue: #3ba7ff;
+    --hud-amber: #ffb020;
+    --hud-red: #ff3b5c;
+    --hud-green: #23ff9d;
+    --panel-bg: rgba(6, 20, 26, 0.45);
+    --panel-border: rgba(41, 240, 255, 0.35);
+  }
+  html, body{
+    margin:0; padding:0; width:100%; height:100%; overflow:hidden;
+    background:#010508;
+    font-family:'Share Tech Mono', monospace;
+  }
+  .font-display{ font-family:'Orbitron', sans-serif; }
+
+  #videoFeed{
+    position:fixed; top:0; left:0; width:100%; height:100%;
+    object-fit:cover;
+    transform: scaleX(-1);
+    filter: saturate(1.15) contrast(1.05) brightness(0.95);
+    z-index:0;
+  }
+  #gameCanvas{
+    position:fixed; top:0; left:0; width:100%; height:100%; z-index:5;
+  }
+  /* subtle scanline / vignette overlay for AR HUD feel */
+  #scanOverlay{
+    position:fixed; inset:0; z-index:6; pointer-events:none;
+    background:
+      radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,4,6,0.55) 100%),
+      repeating-linear-gradient(0deg, rgba(41,240,255,0.025) 0px, rgba(41,240,255,0.025) 1px, transparent 2px, transparent 4px);
+  }
+
+  .glass-panel{
+    background: var(--panel-bg);
+    border: 1px solid var(--panel-border);
+    backdrop-filter: blur(14px) saturate(140%);
+    -webkit-backdrop-filter: blur(14px) saturate(140%);
+    box-shadow: 0 0 22px rgba(41,240,255,0.12), inset 0 0 18px rgba(41,240,255,0.06);
+    border-radius: 14px;
+  }
+
+  .hud-label{
+    font-size: 0.62rem;
+    letter-spacing: 0.22em;
+    color: var(--hud-cyan-dim);
+    text-transform: uppercase;
+  }
+
+  .glow-text-cyan{ color: var(--hud-cyan); text-shadow: 0 0 8px rgba(41,240,255,0.85), 0 0 22px rgba(41,240,255,0.4); }
+  .glow-text-amber{ color: var(--hud-amber); text-shadow: 0 0 8px rgba(255,176,32,0.85), 0 0 22px rgba(255,176,32,0.35); }
+  .glow-text-green{ color: var(--hud-green); text-shadow: 0 0 8px rgba(35,255,157,0.85), 0 0 22px rgba(35,255,157,0.35); }
+
+  .hud-btn{
+    font-family:'Orbitron', sans-serif;
+    letter-spacing:0.12em;
+    background: linear-gradient(180deg, rgba(41,240,255,0.18), rgba(41,240,255,0.05));
+    border: 1px solid var(--hud-cyan);
+    color: var(--hud-cyan);
+    text-shadow: 0 0 6px rgba(41,240,255,0.7);
+    box-shadow: 0 0 18px rgba(41,240,255,0.25), inset 0 0 12px rgba(41,240,255,0.08);
+    transition: all 0.15s ease;
+  }
+  .hud-btn:hover{
+    background: linear-gradient(180deg, rgba(41,240,255,0.32), rgba(41,240,255,0.1));
+    box-shadow: 0 0 28px rgba(41,240,255,0.45), inset 0 0 16px rgba(41,240,255,0.15);
+    transform: translateY(-1px);
+  }
+  .hud-btn:active{ transform: translateY(0px) scale(0.98); }
+
+  .corner-brackets{ position:relative; }
+  .corner-brackets::before, .corner-brackets::after{
+    content:''; position:absolute; width:14px; height:14px;
+    border-color: var(--hud-cyan); opacity:0.85;
+  }
+  .corner-brackets::before{ top:-1px; left:-1px; border-top:2px solid; border-left:2px solid; }
+  .corner-brackets::after{ bottom:-1px; right:-1px; border-bottom:2px solid; border-right:2px solid; }
+
+  @keyframes pulseSlow{ 0%,100%{opacity:1;} 50%{opacity:0.55;} }
+  .pulse-slow{ animation: pulseSlow 2.2s ease-in-out infinite; }
+
+  @keyframes fadeIn{ from{opacity:0; transform: scale(0.94);} to{opacity:1; transform:scale(1);} }
+  .fade-in{ animation: fadeIn 0.5s ease forwards; }
+
+  #loadingSpinner{
+    width:52px; height:52px; border-radius:50%;
+    border: 3px solid rgba(41,240,255,0.15);
+    border-top-color: var(--hud-cyan);
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin{ to{ transform: rotate(360deg); } }
+
+  .overlay-screen{
+    position:fixed; inset:0; z-index:50;
+    display:flex; align-items:center; justify-content:center;
+    background: radial-gradient(ellipse at center, rgba(5,15,20,0.85), rgba(1,3,5,0.97));
+  }
+
+  .biohazard-bg{
+    font-size: 34vw;
+    position:absolute;
+    opacity:0.05;
+    z-index:-1;
+    filter: blur(1px);
+  }
+
+  ::selection{ background: rgba(41,240,255,0.3); }
+</style>
+</head>
+<body class="w-full h-full">
+
+<!-- Camera feed (mirrored, fullscreen background) -->
+<video id="videoFeed" autoplay playsinline muted></video>
+
+<!-- Game canvas overlay (objects, cursor, particles) -->
+<canvas id="gameCanvas"></canvas>
+
+<!-- HUD scanline / vignette -->
+<div id="scanOverlay"></div>
+
+<!-- ============ TOP HUD ============ -->
+<div id="hud" class="fixed top-0 left-0 w-full z-20 pointer-events-none hidden px-3 pt-3 sm:px-6 sm:pt-5">
+  <div class="flex flex-row items-start justify-between gap-2 sm:gap-4 max-w-6xl mx-auto">
+
+    <!-- Score panel -->
+    <div class="glass-panel corner-brackets px-3 py-2 sm:px-5 sm:py-3 min-w-[92px] sm:min-w-[150px]">
+      <div class="hud-label font-display">Score</div>
+      <div id="scoreDisplay" class="font-display text-2xl sm:text-4xl font-bold glow-text-cyan leading-tight">0</div>
+    </div>
+
+    <!-- Target panel (center) -->
+    <div class="glass-panel corner-brackets px-3 py-2 sm:px-6 sm:py-3 text-center min-w-[92px] sm:min-w-[170px]">
+      <div class="hud-label font-display">Target</div>
+      <div class="font-display text-2xl sm:text-4xl font-bold glow-text-green leading-tight">200</div>
+      <div class="w-full h-1.5 mt-1 sm:mt-2 bg-black/40 rounded-full overflow-hidden border border-cyan-400/20">
+        <div id="progressBar" class="h-full rounded-full" style="width:0%; background: linear-gradient(90deg,var(--hud-cyan),var(--hud-green)); box-shadow:0 0 10px var(--hud-green);"></div>
+      </div>
+    </div>
+
+    <!-- Timer panel -->
+    <div class="glass-panel corner-brackets px-3 py-2 sm:px-5 sm:py-3 min-w-[92px] sm:min-w-[150px] text-right">
+      <div class="hud-label font-display">Time</div>
+      <div id="timeDisplay" class="font-display text-2xl sm:text-4xl font-bold glow-text-amber leading-tight">60</div>
+    </div>
+  </div>
+
+  <!-- legend -->
+  <div class="hidden sm:flex justify-center mt-4 gap-3 max-w-3xl mx-auto">
+    <div class="glass-panel px-3 py-1.5 flex items-center gap-2 text-xs">
+      <span class="text-lg">🦠</span><span class="text-cyan-200/80">+10</span>
+    </div>
+    <div class="glass-panel px-3 py-1.5 flex items-center gap-2 text-xs">
+      <span class="text-lg">💉</span><span class="text-cyan-200/80">+20</span>
+    </div>
+    <div class="glass-panel px-3 py-1.5 flex items-center gap-2 text-xs">
+      <span class="text-lg">🧴</span><span class="text-cyan-200/80">+15 &amp; +5s</span>
+    </div>
+    <div class="glass-panel px-3 py-1.5 flex items-center gap-2 text-xs">
+      <span class="text-lg">❤️</span><span class="text-red-300/80">-10</span>
+    </div>
+  </div>
+</div>
+
+<!-- ============ START SCREEN ============ -->
+<div id="startScreen" class="overlay-screen">
+  <span class="biohazard-bg">☣</span>
+  <div class="glass-panel corner-brackets fade-in max-w-md w-[92%] sm:w-full mx-4 px-6 py-8 sm:px-10 sm:py-10 text-center">
+    <div class="text-5xl sm:text-6xl mb-3 pulse-slow">🦠</div>
+    <h1 class="font-display text-3xl sm:text-4xl font-black glow-text-cyan tracking-wider mb-2">AR VIRUS HUNTER</h1>
+    <p class="hud-label mb-6">Augmented Reality Containment Protocol</p>
+    <div class="text-left text-xs sm:text-sm text-cyan-100/80 space-y-2 mb-7 leading-relaxed">
+      <p>▸ Point your <span class="text-cyan-300">index finger</span> at the camera to control the targeting reticle.</p>
+      <p>▸ Touch <span class="text-cyan-300">🦠 💉 🧴</span> to score points. Avoid <span class="text-red-300">❤️ Healthy Cells</span>.</p>
+      <p>▸ Reach <span class="text-green-300 font-bold">200 points</span> within <span class="text-amber-300 font-bold">60 seconds</span> to win.</p>
+    </div>
+    <button id="startBtn" class="hud-btn font-display font-bold text-sm sm:text-base px-8 py-3 rounded-lg w-full">
+      ▶ ACTIVATE CAMERA &amp; START
+    </button>
+    <p id="startError" class="text-red-400 text-xs mt-3 hidden"></p>
+  </div>
+</div>
+
+<!-- ============ LOADING SCREEN ============ -->
+<div id="loadingScreen" class="overlay-screen hidden">
+  <div class="flex flex-col items-center gap-4">
+    <div id="loadingSpinner"></div>
+    <p class="hud-label font-display text-sm">Calibrating hand tracker...</p>
+  </div>
+</div>
+
+<!-- ============ END SCREEN (WIN / LOSE) ============ -->
+<div id="endScreen" class="overlay-screen hidden">
+  <div class="glass-panel corner-brackets fade-in max-w-md w-[92%] sm:w-full mx-4 px-6 py-9 sm:px-10 sm:py-10 text-center">
+    <div id="endEmoji" class="text-6xl mb-3">🏆</div>
+    <h1 id="endTitle" class="font-display text-3xl sm:text-4xl font-black mb-2 tracking-wider">MISSION COMPLETE</h1>
+    <p class="hud-label mb-6">Final Report</p>
+    <div class="flex justify-center gap-6 mb-8">
+      <div>
+        <div class="hud-label">Score</div>
+        <div id="finalScore" class="font-display text-3xl font-bold glow-text-cyan">0</div>
+      </div>
+      <div>
+        <div class="hud-label">Target</div>
+        <div class="font-display text-3xl font-bold glow-text-green">200</div>
+      </div>
+    </div>
+    <button id="restartBtn" class="hud-btn font-display font-bold text-sm sm:text-base px-8 py-3 rounded-lg w-full">
+      ↻ RESTART MISSION
+    </button>
+  </div>
+</div>
+
+<!-- No-hand hint -->
+<div id="handHint" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 glass-panel px-4 py-2 text-xs sm:text-sm text-cyan-200/90 hidden">
+  ✋ Show your hand to the camera
+</div>
+
+<script>
+(function(){
+"use strict";
+
+/* ============================================================
+   CANVAS & VIDEO SETUP
+   ============================================================ */
+const video = document.getElementById('videoFeed');
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+function resizeCanvas(){
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+/* ============================================================
+   AUDIO (Web Audio API) - synthesized pop sounds
+   ============================================================ */
+let audioCtx = null;
+function ensureAudio(){
+  if(!audioCtx){
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+  if(audioCtx.state === 'suspended'){ audioCtx.resume(); }
+}
+
+function playPop(baseFreq, isNegative){
+  if(!audioCtx) return;
+  const now = audioCtx.currentTime;
+
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = isNegative ? 'sawtooth' : 'sine';
+
+  const startFreq = isNegative ? baseFreq * 1.3 : baseFreq;
+  const endFreq = isNegative ? baseFreq * 0.4 : baseFreq * 2.1;
+
+  osc.frequency.setValueAtTime(startFreq, now);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(endFreq,40), now + 0.16);
+
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.exponentialRampToValueAtTime(isNegative ? 0.28 : 0.22, now + 0.012);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start(now);
+  osc.stop(now + 0.24);
+}
+
+function playWinSound(){
+  if(!audioCtx) return;
+  const now = audioCtx.currentTime;
+  [523.25, 659.25, 783.99, 1046.5].forEach((f, i)=>{
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.value = f;
+    const t = now + i*0.12;
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.25, t+0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t+0.35);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(t); osc.stop(t+0.4);
+  });
+}
+
+function playLoseSound(){
+  if(!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(300, now);
+  osc.frequency.exponentialRampToValueAtTime(80, now + 0.8);
+  gain.gain.setValueAtTime(0.25, now);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.8);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(now); osc.stop(now + 0.85);
+}
+
+/* ============================================================
+   GAME CONFIG
+   ============================================================ */
+const OBJECT_TYPES = {
+  virus:      { emoji: '🦠', points: 10,  radius: 34, freq: 220, weight: 4 },
+  vaccine:    { emoji: '💉', points: 20,  radius: 34, freq: 330, weight: 3 },
+  sanitizer:  { emoji: '🧴', points: 15,  radius: 34, timeBonus: 5, freq: 440, weight: 2 },
+  healthy:    { emoji: '❤️', points: -10, radius: 34, freq: 150, weight: 3, negative:true }
+};
+const TYPE_KEYS = Object.keys(OBJECT_TYPES);
+const MAX_OBJECTS = 9;
+const TARGET_SCORE = 200;
+const GAME_DURATION = 60;
+
+/* ============================================================
+   GAME STATE
+   ============================================================ */
+let gameObjects = [];
+let particles = [];
+let score = 0;
+let timeLeft = GAME_DURATION;
+let gameState = 'idle'; // idle | playing | win | lose
+let timerInterval = null;
+
+let cursor = { x: -100, y: -100, visible:false };
+let targetCursor = { x: -100, y: -100 };
+const SMOOTHING = 0.28;
+
+/* ============================================================
+   UI ELEMENTS
+   ============================================================ */
+const hud = document.getElementById('hud');
+const scoreDisplay = document.getElementById('scoreDisplay');
+const timeDisplay = document.getElementById('timeDisplay');
+const progressBar = document.getElementById('progressBar');
+const startScreen = document.getElementById('startScreen');
+const loadingScreen = document.getElementById('loadingScreen');
+const endScreen = document.getElementById('endScreen');
+const startBtn = document.getElementById('startBtn');
+const restartBtn = document.getElementById('restartBtn');
+const startError = document.getElementById('startError');
+const handHint = document.getElementById('handHint');
+const endEmoji = document.getElementById('endEmoji');
+const endTitle = document.getElementById('endTitle');
+const finalScore = document.getElementById('finalScore');
+
+/* ============================================================
+   OBJECT SPAWNING
+   ============================================================ */
+function weightedRandomType(){
+  const total = TYPE_KEYS.reduce((s,k)=>s+OBJECT_TYPES[k].weight,0);
+  let r = Math.random()*total;
+  for(const k of TYPE_KEYS){
+    r -= OBJECT_TYPES[k].weight;
+    if(r <= 0) return k;
+  }
+  return TYPE_KEYS[0];
+}
+
+function spawnObject(){
+  const typeKey = weightedRandomType();
+  const cfg = OBJECT_TYPES[typeKey];
+  const margin = cfg.radius + 20;
+  const x = margin + Math.random() * (canvas.width - margin*2);
+  const y = margin + 80 + Math.random() * (canvas.height - margin*2 - 140);
+  const angle = Math.random() * Math.PI * 2;
+  const speed = 0.6 + Math.random() * 1.0;
+  return {
+    type: typeKey,
+    emoji: cfg.emoji,
+    points: cfg.points,
+    timeBonus: cfg.timeBonus || 0,
+    freq: cfg.freq,
+    negative: !!cfg.negative,
+    radius: cfg.radius,
+    x, y,
+    vx: Math.cos(angle) * speed,
+    vy: Math.sin(angle) * speed,
+    bobPhase: Math.random() * Math.PI * 2,
+    bobSpeed: 0.05 + Math.random()*0.03,
+    spawnT: performance.now(),
+    scale: 0
+  };
+}
+
+function initObjects(){
+  gameObjects = [];
+  for(let i=0;i<MAX_OBJECTS;i++){
+    gameObjects.push(spawnObject());
+  }
+}
+
+/* ============================================================
+   PARTICLE EXPLOSION
+   ============================================================ */
+function spawnParticles(x, y, color, negative){
+  const count = 18;
+  for(let i=0;i<count;i++){
+    const angle = (Math.PI*2*i)/count + Math.random()*0.4;
+    const speed = 2 + Math.random()*4;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle)*speed,
+      vy: Math.sin(angle)*speed,
+      life: 1,
+      decay: 0.018 + Math.random()*0.015,
+      size: 2 + Math.random()*3.5,
+      color
+    });
+  }
+  // floating score/text particle
+  particles.push({
+    x, y, vx:0, vy:-1.2, life:1, decay:0.012, size:0,
+    text: negative ? '−10' : null, color, isText:true
+  });
+}
+
+function updateParticles(){
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.03; // slight gravity
+    p.life -= p.decay;
+    if(p.life <= 0) particles.splice(i,1);
+  }
+}
+
+function drawParticles(){
+  for(const p of particles){
+    ctx.save();
+    ctx.globalAlpha = Math.max(p.life,0);
+    if(p.isText && p.text){
+      ctx.font = "bold 22px 'Orbitron', sans-serif";
+      ctx.fillStyle = p.color;
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 12;
+      ctx.textAlign = 'center';
+      ctx.fillText(p.text, p.x, p.y);
+    } else if(!p.isText){
+      ctx.fillStyle = p.color;
+      ctx.shadowColor = p.color;
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+/* ============================================================
+   OBJECT UPDATE / DRAW
+   ============================================================ */
+function updateObjects(){
+  const now = performance.now();
+  for(const obj of gameObjects){
+    // spawn scale-in animation
+    const age = now - obj.spawnT;
+    obj.scale = Math.min(1, age / 260);
+
+    obj.x += obj.vx;
+    obj.y += obj.vy;
+    obj.bobPhase += obj.bobSpeed;
+
+    const r = obj.radius;
+    if(obj.x - r <= 0){ obj.x = r; obj.vx *= -1; }
+    if(obj.x + r >= canvas.width){ obj.x = canvas.width - r; obj.vx *= -1; }
+    if(obj.y - r <= 80){ obj.y = 80 + r; obj.vy *= -1; }
+    if(obj.y + r >= canvas.height - 10){ obj.y = canvas.height - 10 - r; obj.vy *= -1; }
+  }
+}
+
+function drawObjects(){
+  const now = performance.now();
+  for(const obj of gameObjects){
+    const bob = Math.sin(obj.bobPhase) * 8;
+    const drawX = obj.x;
+    const drawY = obj.y + bob;
+    const scale = obj.scale;
+
+    ctx.save();
+    ctx.translate(drawX, drawY);
+    ctx.scale(scale, scale);
+
+    // glow ring
+    const glowColor = obj.negative ? 'rgba(255,59,92,0.55)' : 'rgba(41,240,255,0.45)';
+    const grad = ctx.createRadialGradient(0,0,4,0,0,obj.radius*1.6);
+    grad.addColorStop(0, glowColor);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(0,0, obj.radius*1.6, 0, Math.PI*2);
+    ctx.fill();
+
+    // emoji
+    ctx.font = `${obj.radius*1.6}px serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = 14;
+    ctx.fillText(obj.emoji, 0, 2);
+
+    ctx.restore();
+  }
+}
+
+/* ============================================================
+   CURSOR (fingertip)
+   ============================================================ */
+function drawCursor(){
+  if(!cursor.visible) return;
+  const { x, y } = cursor;
+
+  ctx.save();
+  // outer glow
+  const grad = ctx.createRadialGradient(x,y,2,x,y,42);
+  grad.addColorStop(0, 'rgba(41,240,255,0.55)');
+  grad.addColorStop(1, 'rgba(41,240,255,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(x,y,42,0,Math.PI*2);
+  ctx.fill();
+
+  // rotating reticle ring
+  const t = performance.now() / 500;
+  ctx.strokeStyle = 'rgba(41,240,255,0.9)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(x,y,20,t, t+Math.PI*1.4);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x,y,20, t+Math.PI, t+Math.PI+Math.PI*1.4);
+  ctx.stroke();
+
+  // core dot
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = '#29f0ff';
+  ctx.shadowBlur = 18;
+  ctx.beginPath();
+  ctx.arc(x,y,6,0,Math.PI*2);
+  ctx.fill();
+
+  // crosshair ticks
+  ctx.strokeStyle = 'rgba(41,240,255,0.9)';
+  ctx.lineWidth = 1.5;
+  [0,90,180,270].forEach(deg=>{
+    const rad = deg*Math.PI/180;
+    const x1 = x + Math.cos(rad)*26, y1 = y + Math.sin(rad)*26;
+    const x2 = x + Math.cos(rad)*34, y2 = y + Math.sin(rad)*34;
+    ctx.beginPath();
+    ctx.moveTo(x1,y1);
+    ctx.lineTo(x2,y2);
+    ctx.stroke();
+  });
+
+  ctx.restore();
+}
+
+/* ============================================================
+   COLLISION DETECTION
+   ============================================================ */
+function checkCollisions(){
+  if(!cursor.visible || gameState !== 'playing') return;
+  for(const obj of gameObjects){
+    if(obj.scale < 1) continue; // ignore still spawning-in objects
+    const dx = cursor.x - obj.x;
+    const dy = cursor.y - (obj.y + Math.sin(obj.bobPhase)*8);
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    const collideDist = obj.radius + 14; // cursor core radius ~14
+    if(dist <= collideDist){
+      handleHit(obj);
+    }
+  }
+}
+
+function handleHit(obj){
+  score += obj.points;
+  if(score < 0) score = 0;
+  if(obj.timeBonus){
+    timeLeft += obj.timeBonus;
+  }
+
+  const color = obj.negative ? '#ff3b5c' : '#29f0ff';
+  spawnParticles(obj.x, obj.y + Math.sin(obj.bobPhase)*8, color, obj.negative);
+  ensureAudio();
+  playPop(obj.freq, obj.negative);
+
+  // respawn: replace this object with a freshly spawned one
+  const idx = gameObjects.indexOf(obj);
+  if(idx !== -1){
+    gameObjects[idx] = spawnObject();
+  }
+
+  updateScoreUI();
+
+  if(score >= TARGET_SCORE){
+    endGame(true);
+  }
+}
+
+/* ============================================================
+   UI UPDATES
+   ============================================================ */
+function updateScoreUI(){
+  scoreDisplay.textContent = score;
+  const pct = Math.min(100, (score/TARGET_SCORE)*100);
+  progressBar.style.width = pct + '%';
+}
+
+function updateTimeUI(){
+  timeDisplay.textContent = Math.max(0, Math.ceil(timeLeft));
+  if(timeLeft <= 10){
+    timeDisplay.classList.add('glow-text-cyan');
+  }
+}
+
+/* ============================================================
+   GAME LOOP
+   ============================================================ */
+let lastFrameTime = performance.now();
+function gameLoop(){
+  const now = performance.now();
+  lastFrameTime = now;
+
+  // draw video frame is handled by CSS background video element; canvas is transparent overlay
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if(gameState === 'playing'){
+    // smooth cursor interpolation
+    cursor.x += (targetCursor.x - cursor.x) * SMOOTHING;
+    cursor.y += (targetCursor.y - cursor.y) * SMOOTHING;
+
+    updateObjects();
+    checkCollisions();
+    updateParticles();
+
+    drawObjects();
+    drawParticles();
+    drawCursor();
+  } else {
+    drawParticles();
+    updateParticles();
+  }
+
+  requestAnimationFrame(gameLoop);
+}
+
+/* ============================================================
+   TIMER
+   ============================================================ */
+function startTimer(){
+  clearInterval(timerInterval);
+  timerInterval = setInterval(()=>{
+    if(gameState !== 'playing') return;
+    timeLeft -= 1;
+    updateTimeUI();
+    if(timeLeft <= 0){
+      timeLeft = 0;
+      updateTimeUI();
+      endGame(false);
+    }
+  }, 1000);
+}
+
+/* ============================================================
+   GAME START / END
+   ============================================================ */
+function startGame(){
+  score = 0;
+  timeLeft = GAME_DURATION;
+  particles = [];
+  gameState = 'playing';
+  initObjects();
+  updateScoreUI();
+  updateTimeUI();
+  startTimer();
+  hud.classList.remove('hidden');
+  endScreen.classList.add('hidden');
+}
+
+function endGame(won){
+  gameState = won ? 'win' : 'lose';
+  clearInterval(timerInterval);
+
+  ensureAudio();
+  if(won) playWinSound(); else playLoseSound();
+
+  finalScore.textContent = score;
+  if(won){
+    endEmoji.textContent = '🏆';
+    endTitle.textContent = 'MISSION COMPLETE';
+    endTitle.className = 'font-display text-3xl sm:text-4xl font-black mb-2 tracking-wider glow-text-green';
+  } else {
+    endEmoji.textContent = '☠️';
+    endTitle.textContent = 'GAME OVER';
+    endTitle.className = 'font-display text-3xl sm:text-4xl font-black mb-2 tracking-wider glow-text-amber';
+    endTitle.style.color = '#ff3b5c';
+    endTitle.style.textShadow = '0 0 10px rgba(255,59,92,0.85), 0 0 24px rgba(255,59,92,0.4)';
+  }
+
+  setTimeout(()=>{
+    endScreen.classList.remove('hidden');
+  }, 500);
+}
+
+/* ============================================================
+   MEDIAPIPE HANDS SETUP
+   ============================================================ */
+let handsDetector = null;
+let cameraUtil = null;
+let lastHandSeenTime = 0;
+
+function onHandsResults(results){
+  if(results.multiHandLandmarks && results.multiHandLandmarks.length > 0){
+    const landmarks = results.multiHandLandmarks[0];
+    const indexTip = landmarks[8]; // index fingertip
+    // landmarks are normalized [0,1] relative to the (unmirrored) input frame.
+    // Mirror the x coordinate to match the mirrored video display.
+    const mirroredX = 1 - indexTip.x;
+    targetCursor.x = mirroredX * canvas.width;
+    targetCursor.y = indexTip.y * canvas.height;
+    cursor.visible = true;
+    lastHandSeenTime = performance.now();
+    handHint.classList.add('hidden');
+  } else {
+    if(performance.now() - lastHandSeenTime > 600){
+      cursor.visible = false;
+      if(gameState === 'playing'){
+        handHint.classList.remove('hidden');
+      }
+    }
+  }
+}
+
+async function initHandTracking(){
+  handsDetector = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+  });
+
+  handsDetector.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.6
+  });
+
+  handsDetector.onResults(onHandsResults);
+
+  cameraUtil = new Camera(video, {
+    onFrame: async () => {
+      await handsDetector.send({ image: video });
+    },
+    width: 1280,
+    height: 720
+  });
+
+  await cameraUtil.start();
+}
+
+/* ============================================================
+   BOOTSTRAP FLOW
+   ============================================================ */
+startBtn.addEventListener('click', async () => {
+  ensureAudio();
+  startError.classList.add('hidden');
+  startScreen.classList.add('hidden');
+  loadingScreen.classList.remove('hidden');
+
+  try{
+    await initHandTracking();
+    loadingScreen.classList.add('hidden');
+    startGame();
+  } catch(err){
+    console.error(err);
+    loadingScreen.classList.add('hidden');
+    startScreen.classList.remove('hidden');
+    startError.textContent = 'Camera access failed: ' + (err && err.message ? err.message : 'Please allow camera permissions and try again.');
+    startError.classList.remove('hidden');
+  }
+});
+
+restartBtn.addEventListener('click', () => {
+  endScreen.classList.add('hidden');
+  particles = [];
+  startGame();
+});
+
+/* Kick off render loop immediately (renders nothing until game starts, but keeps particle cleanup consistent) */
+requestAnimationFrame(gameLoop);
+
+})();
+</script>
+</body>
+</html>
